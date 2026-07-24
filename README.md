@@ -18,8 +18,9 @@ The agent keeps four fields current. Empty fields are never shown.
 1. **`/where`** — show the latest card again.
 2. **`/park <text>`** — set a tangent aside without losing your current goal.
 3. **`/parked`** — list everything you have parked.
+4. **`/unpark <n>`** — remove parked tangent number `n`. **`/unpark all`** clears the list.
 
-Cards and parked items persist in the session transcript. They survive **resume** and **session branching**.
+Cards and parked items persist in the session transcript. They survive **resume** and **session branching** — and your card **reappears on its own** when you come back, so you never start a session lost.
 
 ## How it works
 

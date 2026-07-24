@@ -48,9 +48,9 @@ function check(name, fn) {
 const {cmd, captured} = makeCmd();
 mod(cmd);
 
-check('registers tool, 3 commands, 2 renderers, hook, session listener', () => {
+check('registers tool, 4 commands, 2 renderers, hook, session listener', () => {
 	assert.ok(captured.tools.has('threadline_update'));
-	for (const name of ['where', 'park', 'parked'])
+	for (const name of ['where', 'park', 'parked', 'unpark'])
 		assert.ok(captured.commands.has(name), `missing /${name}`);
 	assert.ok(captured.renderers.has('threadline/card'));
 	assert.ok(captured.renderers.has('threadline/parked'));
@@ -131,6 +131,7 @@ check('every update persisted as a session custom entry', () => {
 const cmdWhere = captured.commands.get('where');
 const cmdPark = captured.commands.get('park');
 const cmdParked = captured.commands.get('parked');
+const cmdUnpark = captured.commands.get('unpark');
 
 check('/where re-renders the latest card', () => {
 	const before = captured.shown.length;
@@ -140,7 +141,7 @@ check('/where re-renders the latest card', () => {
 	assert.equal(captured.shown.at(-1).type, 'threadline/card');
 });
 
-check('/park persists a tangent without touching the card', () => {
+check('/park persists a snapshot without touching the card', () => {
 	const cardsBefore = captured.session.getCustomEntries({
 		customType: 'threadline/card',
 	}).length;
@@ -150,7 +151,8 @@ check('/park persists a tangent without touching the card', () => {
 		customType: 'threadline/parked',
 	});
 	assert.equal(parked.length, 1);
-	assert.equal(parked[0].data.text, 'investigate flaky CI cache');
+	assert.equal(parked[0].data.items.length, 1);
+	assert.equal(parked[0].data.items[0].text, 'investigate flaky CI cache');
 	assert.equal(
 		captured.session.getCustomEntries({customType: 'threadline/card'}).length,
 		cardsBefore,
@@ -173,6 +175,41 @@ check('/parked lists tangents via the custom renderer', () => {
 	assert.match(text, /2\. try the new diff viewer/);
 });
 
+check('/unpark removes by number and persists a snapshot', () => {
+	const out = cmdUnpark.handler({args: '1'});
+	assert.match(out.message, /Unparked \(1 left\): investigate flaky CI cache/);
+	const snaps = captured.session.getCustomEntries({
+		customType: 'threadline/parked',
+	});
+	assert.deepEqual(
+		snaps.at(-1).data.items.map(i => i.text),
+		['try the new diff viewer'],
+	);
+});
+
+check('/unpark validates its input', () => {
+	assert.match(cmdUnpark.handler({args: ''}).message, /Usage: \/unpark/);
+	assert.match(cmdUnpark.handler({args: '9'}).message, /No parked tangent #9/);
+	assert.match(
+		cmdUnpark.handler({args: 'abc'}).message,
+		/No parked tangent #abc/,
+	);
+	assert.match(
+		cmdUnpark.handler({args: '01'}).message,
+		/No parked tangent #01/,
+	);
+});
+
+check('/unpark all clears the list', () => {
+	const out = cmdUnpark.handler({args: 'ALL'});
+	assert.match(out.message, /Cleared 1 parked tangent\./);
+	assert.match(cmdUnpark.handler({args: '2'}).message, /Nothing parked/);
+	const snaps = captured.session.getCustomEntries({
+		customType: 'threadline/parked',
+	});
+	assert.deepEqual(snaps.at(-1).data.items, []);
+});
+
 // --- resume / branch hydration -------------------------------------------
 const seed = captured.session.entries;
 const {cmd: cmd2, captured: captured2} = makeCmd(seed);
@@ -185,9 +222,45 @@ check('fresh load hydrates card + parked from session entries', () => {
 	assert.equal(shownCard.type, 'threadline/card');
 	assert.equal(shownCard.data.goal, 'Ship the login fix');
 	assert.equal(shownCard.data.needsUser, undefined);
-	captured2.commands.get('parked').handler({args: ''});
-	const shownParked = captured2.shown.at(-1);
-	assert.equal(shownParked.data.items.length, 2);
+});
+
+check('session start re-shows the latest card with a pickup note', () => {
+	const {cmd: cmdS, captured: cs} = makeCmd(seed);
+	mod(cmdS);
+	cs.events.get('session_start')();
+	const shown = cs.shown.at(-1);
+	assert.equal(shown.type, 'threadline/card');
+	assert.equal(shown.data.goal, 'Ship the login fix');
+	assert.equal(shown.data.note, 'Picked up where you left off');
+	const text = strip(cs.renderers.get('threadline/card')(shown.data).join('\n'));
+	assert.match(text, /Picked up where you left off/);
+});
+
+check('session start with no card shows nothing', () => {
+	const {cmd: cmdF, captured: cf} = makeCmd();
+	mod(cmdF);
+	cf.events.get('session_start')();
+	assert.equal(cf.shown.length, 0);
+});
+
+check('hydration merges legacy item entries with snapshots', () => {
+	const legacy = [
+		{customType: 'threadline/parked', data: {text: 'old tangent one', at: 'x'}},
+		{customType: 'threadline/parked', data: {text: 'old tangent two', at: 'x'}},
+		{
+			customType: 'threadline/parked',
+			data: {items: [{text: 'after cleanup', at: 'y'}]},
+		},
+	];
+	const {cmd: cmdH, captured: ch} = makeCmd(legacy);
+	mod(cmdH);
+	ch.commands.get('parked').handler({args: ''});
+	const shown = ch.shown.at(-1);
+	assert.deepEqual(
+		shown.data.items.map(i => i.text),
+		['after cleanup'],
+		'latest snapshot wins over legacy entries',
+	);
 });
 
 check('empty states return friendly messages', () => {

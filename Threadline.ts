@@ -58,8 +58,10 @@ function header(title: string): string {
 // Short lines, one idea per line, bold labels, generous blank lines — and a
 // field is only ever rendered when it has content.
 function renderCard(data: unknown): readonly string[] {
-	const card = (data ?? {}) as CardData;
+	const {note, ...card} = (data ?? {}) as CardData & {note?: string};
 	const lines: string[] = ['', header('THREADLINE'), ''];
+	const pickup = clean(note);
+	if (pickup) lines.push(`    ${DIM}${pickup}${RESET}`, '');
 	for (const [key, label] of CARD_FIELDS) {
 		const value = clean(card[key]);
 		if (!value) continue;
@@ -113,20 +115,38 @@ export default function (cmd: ModApi): void {
 		const last =
 			cards.length > 0 ? entryData<CardData>(cards[cards.length - 1]) : undefined;
 		if (last) latestCard = last;
-		parked = session
-			.getCustomEntries({customType: PARKED_TYPE})
-			.map(entry => entryData<ParkedItem>(entry))
-			.filter(
-				(item): item is ParkedItem =>
-					!!item && typeof item.text === 'string' && item.text.length > 0,
-			);
+		parked = [];
+		for (const entry of session.getCustomEntries({customType: PARKED_TYPE})) {
+			const data = entryData<ParkedItem & {items?: ParkedItem[]}>(entry);
+			if (!data) continue;
+			if (Array.isArray(data.items)) {
+				// Snapshot entry (current format) — replaces the list.
+				parked = data.items.filter(
+					item => item && typeof item.text === 'string' && item.text.length > 0,
+				);
+			} else if (typeof data.text === 'string' && data.text.length > 0) {
+				// Legacy single-item entry — accumulate.
+				parked = [
+					...parked,
+					{text: data.text, at: typeof data.at === 'string' ? data.at : ''},
+				];
+			}
+		}
 	}
 
-	// A session switch or branch re-binds cmd.session — re-read from the new branch.
+	// A session switch or branch re-binds cmd.session — re-read from the new branch,
+	// and put the latest card back on screen so you know where you were.
 	cmd.on('session_start', () => {
 		hydrated = false;
 		latestCard = undefined;
 		parked = [];
+		hydrate();
+		if (latestCard) {
+			cmd.showEntry(CARD_TYPE, {
+				...latestCard,
+				note: 'Picked up where you left off',
+			});
+		}
 	});
 
 	cmd.addRenderer(CARD_TYPE, renderCard);
@@ -230,7 +250,11 @@ export default function (cmd: ModApi): void {
 			}
 			const item: ParkedItem = {text, at: new Date().toISOString()};
 			parked = [...parked, item];
-			cmd.session?.appendCustomEntry({customType: PARKED_TYPE, data: item});
+			// Entries are append-only, so each change persists the full list as a snapshot.
+			cmd.session?.appendCustomEntry({
+				customType: PARKED_TYPE,
+				data: {items: parked},
+			});
 			return {message: `Parked (${parked.length} set aside): ${text}`};
 		},
 	});
@@ -247,6 +271,50 @@ export default function (cmd: ModApi): void {
 			}
 			cmd.showEntry(PARKED_TYPE, {items: parked});
 			return undefined;
+		},
+	});
+
+	cmd.addCommand({
+		name: 'unpark',
+		description: 'Remove a parked tangent by number, or all of them',
+		argumentHint: '<n|all>',
+		handler: ({args}) => {
+			hydrate();
+			if (parked.length === 0) {
+				return {
+					message: 'Nothing parked. Use /park <text> to set a tangent aside.',
+				};
+			}
+			const arg = args.trim().toLowerCase();
+			if (!arg) {
+				return {
+					message: `Usage: /unpark <number> or /unpark all — ${parked.length} parked (see /parked).`,
+				};
+			}
+			if (arg === 'all') {
+				const count = parked.length;
+				parked = [];
+				cmd.session?.appendCustomEntry({
+					customType: PARKED_TYPE,
+					data: {items: parked},
+				});
+				return {
+					message: `Cleared ${count} parked tangent${count === 1 ? '' : 's'}.`,
+				};
+			}
+			const n = Number.parseInt(arg, 10);
+			if (!Number.isInteger(n) || String(n) !== arg || n < 1 || n > parked.length) {
+				return {
+					message: `No parked tangent #${arg}. You have ${parked.length} parked (see /parked).`,
+				};
+			}
+			const removed = parked[n - 1];
+			parked = parked.filter((_, index) => index !== n - 1);
+			cmd.session?.appendCustomEntry({
+				customType: PARKED_TYPE,
+				data: {items: parked},
+			});
+			return {message: `Unparked (${parked.length} left): ${removed.text}`};
 		},
 	});
 }
