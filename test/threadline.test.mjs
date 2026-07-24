@@ -50,7 +50,12 @@ mod(cmd);
 
 check('registers tool, 4 commands, 2 renderers, hook, session listener', () => {
 	assert.ok(captured.tools.has('threadline_update'));
-	for (const name of ['where', 'park', 'parked', 'unpark'])
+	for (const name of [
+		'threadline:where',
+		'threadline:park',
+		'threadline:parked',
+		'threadline:unpark',
+	])
 		assert.ok(captured.commands.has(name), `missing /${name}`);
 	assert.ok(captured.renderers.has('threadline/card'));
 	assert.ok(captured.renderers.has('threadline/parked'));
@@ -128,10 +133,10 @@ check('every update persisted as a session custom entry', () => {
 });
 
 // --- slash commands -------------------------------------------------------
-const cmdWhere = captured.commands.get('where');
-const cmdPark = captured.commands.get('park');
-const cmdParked = captured.commands.get('parked');
-const cmdUnpark = captured.commands.get('unpark');
+const cmdWhere = captured.commands.get('threadline:where');
+const cmdPark = captured.commands.get('threadline:park');
+const cmdParked = captured.commands.get('threadline:parked');
+const cmdUnpark = captured.commands.get('threadline:unpark');
 
 check('/where re-renders the latest card', () => {
 	const before = captured.shown.length;
@@ -159,7 +164,7 @@ check('/park persists a snapshot without touching the card', () => {
 		'park must not append a card entry',
 	);
 	const usage = cmdPark.handler({args: '   '});
-	assert.match(usage.message, /Usage: \/park/);
+	assert.match(usage.message, /Usage: \/threadline:park/);
 });
 
 check('/parked lists tangents via the custom renderer', () => {
@@ -188,7 +193,10 @@ check('/unpark removes by number and persists a snapshot', () => {
 });
 
 check('/unpark validates its input', () => {
-	assert.match(cmdUnpark.handler({args: ''}).message, /Usage: \/unpark/);
+	assert.match(
+		cmdUnpark.handler({args: ''}).message,
+		/Usage: \/threadline:unpark/,
+	);
 	assert.match(cmdUnpark.handler({args: '9'}).message, /No parked tangent #9/);
 	assert.match(
 		cmdUnpark.handler({args: 'abc'}).message,
@@ -216,7 +224,7 @@ const {cmd: cmd2, captured: captured2} = makeCmd(seed);
 mod(cmd2);
 
 check('fresh load hydrates card + parked from session entries', () => {
-	const out = captured2.commands.get('where').handler({args: ''});
+	const out = captured2.commands.get('threadline:where').handler({args: ''});
 	assert.equal(out, undefined);
 	const shownCard = captured2.shown.at(-1);
 	assert.equal(shownCard.type, 'threadline/card');
@@ -254,7 +262,7 @@ check('hydration merges legacy item entries with snapshots', () => {
 	];
 	const {cmd: cmdH, captured: ch} = makeCmd(legacy);
 	mod(cmdH);
-	ch.commands.get('parked').handler({args: ''});
+	ch.commands.get('threadline:parked').handler({args: ''});
 	const shown = ch.shown.at(-1);
 	assert.deepEqual(
 		shown.data.items.map(i => i.text),
@@ -267,11 +275,11 @@ check('empty states return friendly messages', () => {
 	const {cmd: cmd3, captured: c3} = makeCmd();
 	mod(cmd3);
 	assert.match(
-		c3.commands.get('where').handler({args: ''}).message,
+		c3.commands.get('threadline:where').handler({args: ''}).message,
 		/No Threadline card yet/,
 	);
 	assert.match(
-		c3.commands.get('parked').handler({args: ''}).message,
+		c3.commands.get('threadline:parked').handler({args: ''}).message,
 		/Nothing parked/,
 	);
 });

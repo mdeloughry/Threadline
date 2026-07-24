@@ -2,10 +2,10 @@
 //
 // Built for dyslexic users who lose their place: the agent keeps one short
 // card current (goal / just did / next / needs you), rendered as a
-// well-spaced custom feed entry. Tangents are parked with /park and revisited
-// with /parked. Cards and parked items persist as session custom entries, so
-// they survive resume and session branching. Fully local and deterministic —
-// the mod never makes model requests of its own.
+// well-spaced custom feed entry. Tangents are parked with /threadline:park and
+// revisited with /threadline:parked. Cards and parked items persist as session
+// custom entries, so they survive resume and session branching. Fully local
+// and deterministic — the mod never makes model requests of its own.
 
 import type {ModApi} from '@commandcode/harness';
 
@@ -223,7 +223,7 @@ export default function (cmd: ModApi): void {
 	});
 
 	cmd.addCommand({
-		name: 'where',
+		name: 'threadline:where',
 		description: 'Show the latest Threadline card',
 		handler: () => {
 			hydrate();
@@ -239,14 +239,14 @@ export default function (cmd: ModApi): void {
 	});
 
 	cmd.addCommand({
-		name: 'park',
+		name: 'threadline:park',
 		description: 'Park a tangent to come back to later',
 		argumentHint: '<text>',
 		handler: ({args}) => {
 			hydrate();
 			const text = args.trim();
 			if (!text) {
-				return {message: 'Usage: /park <tangent to park>'};
+				return {message: 'Usage: /threadline:park <tangent to park>'};
 			}
 			const item: ParkedItem = {text, at: new Date().toISOString()};
 			parked = [...parked, item];
@@ -260,13 +260,14 @@ export default function (cmd: ModApi): void {
 	});
 
 	cmd.addCommand({
-		name: 'parked',
+		name: 'threadline:parked',
 		description: 'List parked tangents',
 		handler: () => {
 			hydrate();
 			if (parked.length === 0) {
 				return {
-					message: 'Nothing parked. Use /park <text> to set a tangent aside.',
+					message:
+						'Nothing parked. Use /threadline:park <text> to set a tangent aside.',
 				};
 			}
 			cmd.showEntry(PARKED_TYPE, {items: parked});
@@ -275,20 +276,21 @@ export default function (cmd: ModApi): void {
 	});
 
 	cmd.addCommand({
-		name: 'unpark',
+		name: 'threadline:unpark',
 		description: 'Remove a parked tangent by number, or all of them',
 		argumentHint: '<n|all>',
 		handler: ({args}) => {
 			hydrate();
 			if (parked.length === 0) {
 				return {
-					message: 'Nothing parked. Use /park <text> to set a tangent aside.',
+					message:
+						'Nothing parked. Use /threadline:park <text> to set a tangent aside.',
 				};
 			}
 			const arg = args.trim().toLowerCase();
 			if (!arg) {
 				return {
-					message: `Usage: /unpark <number> or /unpark all — ${parked.length} parked (see /parked).`,
+					message: `Usage: /threadline:unpark <number> or /threadline:unpark all — ${parked.length} parked (see /threadline:parked).`,
 				};
 			}
 			if (arg === 'all') {
@@ -305,7 +307,7 @@ export default function (cmd: ModApi): void {
 			const n = Number.parseInt(arg, 10);
 			if (!Number.isInteger(n) || String(n) !== arg || n < 1 || n > parked.length) {
 				return {
-					message: `No parked tangent #${arg}. You have ${parked.length} parked (see /parked).`,
+					message: `No parked tangent #${arg}. You have ${parked.length} parked (see /threadline:parked).`,
 				};
 			}
 			const removed = parked[n - 1];
