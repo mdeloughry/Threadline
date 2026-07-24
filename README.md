@@ -40,10 +40,16 @@ cp Threadline.ts ~/.commandcode/mods/
 # then run /reload in Command Code
 ```
 
-**As a package** — install from this repo:
+**As a package** — install from this repo (GitHub):
 
 ```bash
-cmd mods add mdeloughry/Threadline
+cmd mods add mdeloughry/cmd-threadline
+```
+
+**From npm:**
+
+```bash
+cmd mods add npm:@mdeloughry/cmd-threadline
 ```
 
 ## Develop
