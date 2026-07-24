@@ -1,0 +1,252 @@
+// Threadline — an orientation aid for long coding sessions.
+//
+// Built for dyslexic users who lose their place: the agent keeps one short
+// card current (goal / just did / next / needs you), rendered as a
+// well-spaced custom feed entry. Tangents are parked with /park and revisited
+// with /parked. Cards and parked items persist as session custom entries, so
+// they survive resume and session branching. Fully local and deterministic —
+// the mod never makes model requests of its own.
+
+import type {ModApi} from '@commandcode/harness';
+
+const CARD_TYPE = 'threadline/card';
+const PARKED_TYPE = 'threadline/parked';
+
+const BOLD = '\x1b[1m';
+const DIM = '\x1b[2m';
+const CYAN = '\x1b[36m';
+const YELLOW = '\x1b[33m';
+const RESET = '\x1b[0m';
+
+interface CardData {
+	goal?: string;
+	justDone?: string;
+	next?: string;
+	needsUser?: string;
+}
+
+interface ParkedItem {
+	text: string;
+	at: string;
+}
+
+const CARD_FIELDS = [
+	['goal', 'Goal'],
+	['justDone', 'Just did'],
+	['next', 'Next'],
+	['needsUser', 'Needs you'],
+] as const;
+
+const INPUT_TO_FIELD = [
+	['goal', 'goal'],
+	['just_done', 'justDone'],
+	['next', 'next'],
+	['needs_user', 'needsUser'],
+] as const;
+
+function clean(value: unknown): string | undefined {
+	if (typeof value !== 'string') return undefined;
+	const trimmed = value.trim();
+	return trimmed.length > 0 ? trimmed : undefined;
+}
+
+function header(title: string): string {
+	const rule = '─'.repeat(Math.max(4, 26 - title.length));
+	return `  ${BOLD}${CYAN}── ${title} ${rule}${RESET}`;
+}
+
+// Short lines, one idea per line, bold labels, generous blank lines — and a
+// field is only ever rendered when it has content.
+function renderCard(data: unknown): readonly string[] {
+	const card = (data ?? {}) as CardData;
+	const lines: string[] = ['', header('THREADLINE'), ''];
+	for (const [key, label] of CARD_FIELDS) {
+		const value = clean(card[key]);
+		if (!value) continue;
+		const accent = key === 'needsUser' ? YELLOW : DIM;
+		lines.push(`    ${BOLD}${accent}${label}${RESET}`, `    ${value}`, '');
+	}
+	return lines;
+}
+
+function renderParked(data: unknown): readonly string[] {
+	const {items} = (data ?? {}) as {items?: unknown};
+	const list = Array.isArray(items) ? items : [];
+	const lines: string[] = ['', header('PARKED'), ''];
+	list.forEach((item, index) => {
+		const text = clean((item as ParkedItem | undefined)?.text) ?? '';
+		if (text) lines.push(`    ${BOLD}${DIM}${index + 1}.${RESET} ${text}`, '');
+	});
+	return lines;
+}
+
+const SYSTEM_PROMPT = [
+	'The user keeps their place with Threadline, a persistent orientation card for dyslexic users (goal / just did / next / needs you). Keep it current with the threadline_update tool.',
+	'',
+	'Call threadline_update ONLY when one of these materially changes:',
+	'1. the overall goal,',
+	'2. what was just completed,',
+	'3. the single next action, or',
+	'4. input you need from the user.',
+	'',
+	'Do NOT call it after routine tool calls or every small step — one call per meaningful change. Send only the fields that changed: omit a field to keep its previous value, and pass an empty string to clear a field that no longer applies (always clear needs_user once the user has answered). Keep every field to one short line.',
+].join('\n');
+
+export default function (cmd: ModApi): void {
+	let latestCard: CardData | undefined;
+	let parked: ParkedItem[] = [];
+	let hydrated = false;
+
+	function entryData<T>(entry: unknown): T | undefined {
+		if (entry && typeof entry === 'object' && 'data' in entry) {
+			return (entry as {data?: T}).data;
+		}
+		return entry as T | undefined;
+	}
+
+	function hydrate(): void {
+		if (hydrated) return;
+		hydrated = true;
+		const session = cmd.session;
+		if (!session) return;
+		const cards = session.getCustomEntries({customType: CARD_TYPE});
+		const last =
+			cards.length > 0 ? entryData<CardData>(cards[cards.length - 1]) : undefined;
+		if (last) latestCard = last;
+		parked = session
+			.getCustomEntries({customType: PARKED_TYPE})
+			.map(entry => entryData<ParkedItem>(entry))
+			.filter(
+				(item): item is ParkedItem =>
+					!!item && typeof item.text === 'string' && item.text.length > 0,
+			);
+	}
+
+	// A session switch or branch re-binds cmd.session — re-read from the new branch.
+	cmd.on('session_start', () => {
+		hydrated = false;
+		latestCard = undefined;
+		parked = [];
+	});
+
+	cmd.addRenderer(CARD_TYPE, renderCard);
+	cmd.addRenderer(PARKED_TYPE, renderParked);
+
+	cmd.hooks({
+		appendSystemPrompt: () => SYSTEM_PROMPT,
+	});
+
+	cmd.addTool({
+		schema: {
+			name: 'threadline_update',
+			description:
+				"Update the user's Threadline orientation card. Call only when the goal, progress, next action, or required user input materially changes — never after routine tool calls. Send only the fields that changed: omit a field to keep its previous value; pass an empty string to clear a field that no longer applies.",
+			input_schema: {
+				type: 'object',
+				properties: {
+					goal: {
+						type: 'string',
+						description: 'The current overall goal, one short sentence.',
+					},
+					just_done: {
+						type: 'string',
+						description:
+							'The step just completed, past tense, one short sentence.',
+					},
+					next: {
+						type: 'string',
+						description: 'The single next action, one short sentence.',
+					},
+					needs_user: {
+						type: 'string',
+						description:
+							'What the user must answer or decide before work can continue. Clear with an empty string once answered.',
+					},
+				},
+				required: [],
+			},
+		},
+		readOnly: true,
+		run: async ({input}) => {
+			hydrate();
+			const merged: CardData = {...latestCard};
+			let touched = false;
+			for (const [inputKey, field] of INPUT_TO_FIELD) {
+				const raw = input[inputKey];
+				if (typeof raw !== 'string') continue;
+				touched = true;
+				const value = clean(raw);
+				if (value) merged[field] = value;
+				else delete merged[field];
+			}
+			if (!touched) {
+				return {
+					ok: false,
+					error:
+						'Provide at least one field to update: goal, just_done, next, or needs_user.',
+				};
+			}
+			if (!CARD_FIELDS.some(([key]) => clean(merged[key]))) {
+				return {
+					ok: false,
+					error: 'The card would be empty — keep at least one field set.',
+				};
+			}
+			latestCard = merged;
+			cmd.session?.appendCustomEntry({customType: CARD_TYPE, data: latestCard});
+			cmd.showEntry(CARD_TYPE, latestCard);
+			return {
+				ok: true,
+				content: [{type: 'text', text: 'Threadline card updated.'}],
+			};
+		},
+	});
+
+	cmd.addCommand({
+		name: 'where',
+		description: 'Show the latest Threadline card',
+		handler: () => {
+			hydrate();
+			if (!latestCard) {
+				return {
+					message:
+						'No Threadline card yet. The agent creates one with threadline_update as work begins.',
+				};
+			}
+			cmd.showEntry(CARD_TYPE, latestCard);
+			return undefined;
+		},
+	});
+
+	cmd.addCommand({
+		name: 'park',
+		description: 'Park a tangent to come back to later',
+		argumentHint: '<text>',
+		handler: ({args}) => {
+			hydrate();
+			const text = args.trim();
+			if (!text) {
+				return {message: 'Usage: /park <tangent to park>'};
+			}
+			const item: ParkedItem = {text, at: new Date().toISOString()};
+			parked = [...parked, item];
+			cmd.session?.appendCustomEntry({customType: PARKED_TYPE, data: item});
+			return {message: `Parked (${parked.length} set aside): ${text}`};
+		},
+	});
+
+	cmd.addCommand({
+		name: 'parked',
+		description: 'List parked tangents',
+		handler: () => {
+			hydrate();
+			if (parked.length === 0) {
+				return {
+					message: 'Nothing parked. Use /park <text> to set a tangent aside.',
+				};
+			}
+			cmd.showEntry(PARKED_TYPE, {items: parked});
+			return undefined;
+		},
+	});
+}

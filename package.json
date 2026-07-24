@@ -1,0 +1,12 @@
+{
+	"name": "threadline",
+	"version": "1.0.0",
+	"description": "A Command Code mod that keeps a persistent orientation card for dyslexic developers: goal, just did, next, needs you.",
+	"license": "MIT",
+	"commandcode": {
+		"mods": ["./Threadline.ts"]
+	},
+	"scripts": {
+		"test": "node test/threadline.test.mjs"
+	}
+}
