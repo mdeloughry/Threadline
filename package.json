@@ -1,6 +1,6 @@
 {
 	"name": "@mdeloughry/cmd-threadline",
-	"version": "1.4.0",
+	"version": "1.4.1",
 	"description": "A Command Code mod that keeps a persistent orientation card for dyslexic developers: goal, just did, next, needs you.",
 	"license": "MIT",
 	"keywords": [

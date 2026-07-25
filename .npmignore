@@ -1,3 +1,4 @@
-Threadline.ts
-!test/
-!.gitignore
+test/
+.commandcode/
+.gitignore
+.git/
