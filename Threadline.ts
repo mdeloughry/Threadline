@@ -485,4 +485,23 @@ export default function (cmd: ModApi): void {
 			return undefined;
 		},
 	});
+
+	cmd.addCommand({
+		name: 'threadline:reset',
+		description:
+			'Clear the current Threadline card and all parked tangents',
+		handler: () => {
+			hydrate();
+			latestCard = undefined;
+			parked = [];
+			cmd.session?.appendCustomEntry({
+				customType: PARKED_TYPE,
+				data: {items: parked},
+			});
+			return {
+				message:
+					'Threadline card and parked tangents cleared. The agent will create a fresh card as work begins.',
+			};
+		},
+	});
 }

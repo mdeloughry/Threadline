@@ -23,6 +23,7 @@ All commands live under the **`/threadline:`** group.
 4. **`/threadline:pop [n]`** — pop a parked tangent onto your **Next**. Your old Next is re-parked automatically so you never lose it. With no argument, pops the latest.
 5. **`/threadline:unpark <n>`** — remove a parked tangent without touching your card. **`/threadline:unpark all`** clears the list.
 6. **`/threadline:history`** — a stacked timeline of your last few Threadline cards, so you can see how your focus shifted.
+7. **`/threadline:reset`** — clear the card and parked list. The agent creates a fresh card next time work begins.
 
 Cards and parked items persist in the session transcript. They survive **resume** and **session branching** — and your card **reappears on its own** when you come back, so you never start a session lost.
 

@@ -48,7 +48,7 @@ function check(name, fn) {
 const {cmd, captured} = makeCmd();
 mod(cmd);
 
-check('registers tool, 6 commands, 3 renderers, hook, session listener', () => {
+check('registers tool, 7 commands, 3 renderers, hook, session listener', () => {
 	assert.ok(captured.tools.has('threadline_update'));
 	for (const name of [
 		'threadline:where',
@@ -57,6 +57,7 @@ check('registers tool, 6 commands, 3 renderers, hook, session listener', () => {
 		'threadline:unpark',
 		'threadline:pop',
 		'threadline:history',
+		'threadline:reset',
 	])
 		assert.ok(captured.commands.has(name), `missing /${name}`);
 	assert.ok(captured.renderers.has('threadline/card'));
@@ -320,6 +321,32 @@ check('/threadline:pop does not re-park when Next matches the popped item', () =
 check('/threadline:pop validates its input', () => {
 	assert.match(cmdPop.handler({args: '99'}).message, /No parked tangent #99/);
 	assert.match(cmdPop.handler({args: 'abc'}).message, /No parked tangent #abc/);
+});
+
+// --- reset ----------------------------------------------------------------
+check('/threadline:reset clears card and parked list', () => {
+	const out = captured.commands.get('threadline:reset').handler({args: ''});
+	assert.match(
+		out.message,
+		/Threadline card and parked tangents cleared/,
+	);
+
+	const parkedSnaps = captured.session.getCustomEntries({
+		customType: 'threadline/parked',
+	});
+	assert.deepEqual(parkedSnaps.at(-1).data.items, []);
+
+	// /where should show no card
+	const whereMsg = captured.commands.get('threadline:where').handler({args: ''});
+	assert.match(whereMsg.message, /No Threadline card yet/);
+});
+
+check('/threadline:reset is idempotent', () => {
+	const out = captured.commands.get('threadline:reset').handler({args: ''});
+	assert.match(
+		out.message,
+		/Threadline card and parked tangents cleared/,
+	);
 });
 
 // --- history --------------------------------------------------------------
