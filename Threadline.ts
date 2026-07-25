@@ -11,6 +11,7 @@ import type {ModApi} from '@commandcode/harness';
 
 const CARD_TYPE = 'threadline/card';
 const PARKED_TYPE = 'threadline/parked';
+const HISTORY_TYPE = 'threadline/history';
 
 const BOLD = '\x1b[1m';
 const DIM = '\x1b[2m';
@@ -113,16 +114,45 @@ function renderParked(data: unknown): readonly string[] {
 	return lines;
 }
 
+function renderHistory(data: unknown): readonly string[] {
+	const {entries} = (data ?? {}) as {entries?: CardData[]};
+	const list = Array.isArray(entries) ? entries : [];
+	const lines: string[] = ['', header('HISTORY'), ''];
+	const count = Math.min(list.length, 8);
+	for (let i = list.length - count; i < list.length; i++) {
+		const card = list[i];
+		const ts = card.at ? Object.values(card.at).find(v => v) : undefined;
+		const age = ts
+			? `  ${DIM}${relativeTime(ts as string)}${RESET}`
+			: '';
+		const snapshot: string[] = [];
+		for (const [key, label] of CARD_FIELDS) {
+			const v = clean(card[key]);
+			if (v) snapshot.push(`${BOLD}${DIM}${label}${RESET} ${v}`);
+		}
+		lines.push(
+			`    ${BOLD}${DIM}${i + 1}.${age}${RESET}`,
+			...snapshot.map(s => `        ${s}`),
+			'',
+		);
+	}
+	return lines;
+}
+
 const SYSTEM_PROMPT = [
 	'The user keeps their place with Threadline, a persistent orientation card for dyslexic users (goal / just did / next / needs you). Keep it current with the threadline_update tool.',
 	'',
-	'Call threadline_update ONLY when one of these materially changes:',
-	'1. the overall goal,',
-	'2. what was just completed,',
-	'3. the single next action, or',
-	'4. input you need from the user.',
+	'Call threadline_update when something material changes. Be proactive — update Next when you START working on a task, not only when you finish one. The user uses the card to see what is happening right now.',
 	'',
-	'Do NOT call it after routine tool calls or every small step — one call per meaningful change. Send only the fields that changed: omit a field to keep its previous value, and pass an empty string to clear a field that no longer applies (always clear needs_user once the user has answered). Keep every field to one short line.',
+	'Update the card when:',
+	'1. The overall goal changes.',
+	'2. You finish a step — set just_done to what you completed.',
+	'3. You begin the next step — set next to what you are about to do.',
+	'4. You need a decision from the user — set needs_user. Clear it to empty once answered.',
+	'',
+	'The user can also /threadline:pop a parked tangent — when they do, the Next field updates. Read the card back from the feed and trust whatever it says.',
+	'',
+	'Do NOT call it after routine tool calls or every small step. Send only the fields that changed: omit a field to keep its previous value, and pass an empty string to clear a field. Keep every field to one short line.',
 ].join('\n');
 
 export default function (cmd: ModApi): void {
@@ -182,6 +212,7 @@ export default function (cmd: ModApi): void {
 
 	cmd.addRenderer(CARD_TYPE, renderCard);
 	cmd.addRenderer(PARKED_TYPE, renderParked);
+	cmd.addRenderer(HISTORY_TYPE, renderHistory);
 
 	cmd.hooks({
 		appendSystemPrompt: () => SYSTEM_PROMPT,
@@ -392,8 +423,18 @@ export default function (cmd: ModApi): void {
 				index = n - 1;
 			}
 			const popped = parked[index];
-			const nextText = popped.text;
+			const poppedText = popped.text;
+			const oldNext = clean(latestCard?.next);
 			parked = parked.filter((_, idx) => idx !== index);
+
+			// Re-park: the current Next (if any) gets pushed onto the parked list
+			// so you never lose where you were.
+			if (oldNext && oldNext !== poppedText) {
+				parked = [
+					...parked,
+					{text: oldNext, at: new Date().toISOString()},
+				];
+			}
 			cmd.session?.appendCustomEntry({
 				customType: PARKED_TYPE,
 				data: {items: parked},
@@ -402,7 +443,7 @@ export default function (cmd: ModApi): void {
 			const now = new Date().toISOString();
 			latestCard = {
 				...latestCard,
-				next: nextText,
+				next: poppedText,
 				at: {...latestCard?.at, next: now},
 			};
 			cmd.session?.appendCustomEntry({
@@ -410,9 +451,38 @@ export default function (cmd: ModApi): void {
 				data: latestCard,
 			});
 			cmd.showEntry(CARD_TYPE, latestCard);
+
+			const reparked = oldNext && oldNext !== poppedText;
+			const reparkNote = reparked
+				? ` Old Next (${oldNext}) re-parked.`
+				: '';
 			return {
-				message: `Popped: ${nextText}${parked.length ? `. ${parked.length} still parked.` : ' — nothing left parked.'}`,
+				message: `Popped: ${poppedText}${reparkNote}${parked.length ? `. ${parked.length} parked.` : ' — nothing left parked.'}`,
 			};
+		},
+	});
+
+	cmd.addCommand({
+		name: 'threadline:history',
+		description: 'Show the last few Threadline cards as a timeline',
+		handler: () => {
+			hydrate();
+			const session = cmd.session;
+			if (!session) {
+				return {message: 'No session store available.'};
+			}
+			const cards = session.getCustomEntries({customType: CARD_TYPE});
+			const entries = cards
+				.map(e => entryData<CardData>(e))
+				.filter((c): c is CardData => !!c);
+			if (entries.length <= 1) {
+				return {
+					message:
+						'Only one Threadline card so far — no history yet. Keep working and the timeline builds up.',
+				};
+			}
+			cmd.showEntry(HISTORY_TYPE, {entries});
+			return undefined;
 		},
 	});
 }

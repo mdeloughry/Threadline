@@ -20,8 +20,9 @@ All commands live under the **`/threadline:`** group.
 1. **`/threadline:where`** — show the latest card again.
 2. **`/threadline:park <text>`** — set a tangent aside without losing your current goal.
 3. **`/threadline:parked`** — list everything you have parked.
-4. **`/threadline:pop [n]`** — pop a parked tangent onto your **Next**. With no argument, pops the latest. Handy after finishing your current task.
-5. **`/threadline:unpark <n>`** — remove parked tangent number `n`. **`/threadline:unpark all`** clears the list.
+4. **`/threadline:pop [n]`** — pop a parked tangent onto your **Next**. Your old Next is re-parked automatically so you never lose it. With no argument, pops the latest.
+5. **`/threadline:unpark <n>`** — remove a parked tangent without touching your card. **`/threadline:unpark all`** clears the list.
+6. **`/threadline:history`** — a stacked timeline of your last few Threadline cards, so you can see how your focus shifted.
 
 Cards and parked items persist in the session transcript. They survive **resume** and **session branching** — and your card **reappears on its own** when you come back, so you never start a session lost.
 

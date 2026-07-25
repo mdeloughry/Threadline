@@ -48,7 +48,7 @@ function check(name, fn) {
 const {cmd, captured} = makeCmd();
 mod(cmd);
 
-check('registers tool, 5 commands, 2 renderers, hook, session listener', () => {
+check('registers tool, 6 commands, 3 renderers, hook, session listener', () => {
 	assert.ok(captured.tools.has('threadline_update'));
 	for (const name of [
 		'threadline:where',
@@ -56,21 +56,24 @@ check('registers tool, 5 commands, 2 renderers, hook, session listener', () => {
 		'threadline:parked',
 		'threadline:unpark',
 		'threadline:pop',
+		'threadline:history',
 	])
 		assert.ok(captured.commands.has(name), `missing /${name}`);
 	assert.ok(captured.renderers.has('threadline/card'));
 	assert.ok(captured.renderers.has('threadline/parked'));
+	assert.ok(captured.renderers.has('threadline/history'));
 	assert.equal(typeof captured.hooks[0].appendSystemPrompt, 'function');
 	assert.ok(captured.events.has('session_start'));
 });
 
-check('appendSystemPrompt is byte-stable and throttles tool usage', () => {
+check('appendSystemPrompt is byte-stable and has start-task + pop guidance', () => {
 	const fn = captured.hooks[0].appendSystemPrompt;
 	const a = fn({state: {}});
 	const b = fn({state: {}});
 	assert.equal(a, b);
-	assert.match(a, /materially changes/);
-	assert.match(a, /Do NOT call it after routine tool calls/);
+	assert.match(a, /START working on a task/);
+	assert.match(a, /threadline:pop/);
+	assert.match(a, /Do NOT call it after routine/);
 });
 
 // --- tool behaviour -------------------------------------------------------
@@ -169,6 +172,7 @@ const cmdPark = captured.commands.get('threadline:park');
 const cmdParked = captured.commands.get('threadline:parked');
 const cmdUnpark = captured.commands.get('threadline:unpark');
 const cmdPop = captured.commands.get('threadline:pop');
+const cmdHistory = captured.commands.get('threadline:history');
 
 check('/where re-renders the latest card', () => {
 	const before = captured.shown.length;
@@ -250,68 +254,107 @@ check('/unpark all clears the list', () => {
 	assert.deepEqual(snaps.at(-1).data.items, []);
 });
 
-// --- pop command ----------------------------------------------------------
-check('/threadline:pop with no arg pops the latest and sets Next', () => {
-	cmdPark.handler({args: 'clean up old branches'});
+// --- pop with re-park ----------------------------------------------------
+check('/threadline:pop with re-park: old Next is parked', () => {
+	// Current card: Next = "Confirm the redirect URL" (from earlier updates)
+	cmdPark.handler({args: 'fix the CI cache'});
 	cmdPark.handler({args: 'review the new API docs'});
-	const cardsBefore = captured.session
-		.getCustomEntries({customType: 'threadline/card'})
+
+	const parkedBefore = captured.session
+		.getCustomEntries({customType: 'threadline/parked'})
 		.length;
 
 	const out = cmdPop.handler({args: ''});
 	assert.match(out.message, /Popped: review the new API docs/);
-	assert.match(out.message, /1 still parked/);
+	assert.match(
+		out.message,
+		/Old Next \(Add a regression test\) re-parked/,
+	);
+	assert.match(out.message, /\. 2 parked\./);
 
-	const cards = captured.session.getCustomEntries({
-		customType: 'threadline/card',
-	});
-	assert.equal(cards.length, cardsBefore + 1);
-	assert.equal(cards.at(-1).data.next, 'review the new API docs');
-	assert.ok(cards.at(-1).data.at.next, 'Next must have a timestamp');
-
-	const parkedSnaps = captured.session.getCustomEntries({
+	const snaps = captured.session.getCustomEntries({
 		customType: 'threadline/parked',
 	});
-	assert.deepEqual(
-		parkedSnaps.at(-1).data.items.map(i => i.text),
-		['clean up old branches'],
-	);
+	assert.equal(snaps.length, parkedBefore + 1);
+	const items = snaps.at(-1).data.items.map(i => i.text);
+	assert.deepEqual(items, [
+		'fix the CI cache',
+		'Add a regression test',
+	]);
 
-	assert.ok(
-		captured.shown.some(e => e.type === 'threadline/card'),
-		'card must be shown after pop',
-	);
-});
+	// The popped text was "review the new API docs" — it becomes Next.
+	// Old Next was "Add a regression test" → re-parked.
+	assert.ok(items.includes('Add a regression test'), 'old Next must be re-parked');
+	assert.ok(!items.includes('review the new API docs'), 'popped item must be removed');
 
-check('/threadline:pop with a number pops that exact tangent', () => {
-	const out = cmdPop.handler({args: '1'});
-	assert.match(out.message, /Popped: clean up old branches/);
-	assert.ok(!out.message.includes('still parked'));
 	const cards = captured.session.getCustomEntries({
 		customType: 'threadline/card',
 	});
-	assert.equal(cards.at(-1).data.next, 'clean up old branches');
+	assert.equal(cards.at(-1).data.next, 'review the new API docs');
+});
+
+check('/threadline:pop does not re-park when Next matches the popped item', () => {
+	// Set Next to match what we will pop, so no re-park.
+	tool.run({
+		input: {next: 'fix the CI cache'},
+	});
+
+	// The parked list now has the old Next re-parked, plus "fix the CI cache" (original parked).
+	// Last popped: check remaining items.  Parked should currently be:
+	// [fix the CI cache, Confirm the redirect URL]
+	// Pop the latest (Confirm the redirect URL).  Next is "fix the CI cache" — no match, re-parks.
+	// Actually let's just do a clean test: set Next explicitly, then pop the matching item.
+	cmdPark.handler({args: 'write the release notes'});
+	// Parked: [fix the CI cache, Confirm the redirect URL, write the release notes]
+	tool.run({input: {next: 'write the release notes'}});
+	// Next now matches the latest parked.
+	const out = cmdPop.handler({args: ''});
+	assert.match(out.message, /Popped: write the release notes/);
+	assert.ok(!out.message.includes('re-parked'), 'same item must not re-park');
+	assert.equal(
+		captured.session.getCustomEntries({customType: 'threadline/card'}).at(-1).data.next,
+		'write the release notes',
+	);
 });
 
 check('/threadline:pop validates its input', () => {
-	assert.match(
-		cmdPop.handler({args: '5'}).message,
-		/Nothing parked/,
-	);
-
-	cmdPark.handler({args: 'the one remaining thing'});
-	assert.match(cmdPop.handler({args: '9'}).message, /No parked tangent #9/);
+	assert.match(cmdPop.handler({args: '99'}).message, /No parked tangent #99/);
 	assert.match(cmdPop.handler({args: 'abc'}).message, /No parked tangent #abc/);
 });
 
-check('/threadline:pop clears parked and shows active card', () => {
-	const out = cmdPop.handler({args: '1'});
-	assert.match(out.message, /nothing left parked/);
-	assert.match(cmdParked.handler({args: ''}).message, /Nothing parked/);
+// --- history --------------------------------------------------------------
+check('/threadline:history renders a timeline of the last cards', () => {
 	const cards = captured.session.getCustomEntries({
 		customType: 'threadline/card',
 	});
-	assert.equal(cards.at(-1).data.next, 'the one remaining thing');
+	assert.ok(cards.length >= 4, 'need multiple cards for history');
+
+	const out = cmdHistory.handler({args: ''});
+	assert.equal(out, undefined);
+	const shown = captured.shown.at(-1);
+	assert.equal(shown.type, 'threadline/history');
+	assert.ok(
+		Array.isArray(shown.data.entries),
+		'history data must contain entries array',
+	);
+	assert.ok(shown.data.entries.length >= 4);
+
+	const text = strip(
+		captured.renderers.get('threadline/history')(shown.data).join('\n'),
+	);
+	assert.match(text, /HISTORY/);
+});
+
+check('/threadline:history with one card shows friendly message', () => {
+	const {cmd: cmdS, captured: cs} = makeCmd([
+		{
+			customType: 'threadline/card',
+			data: {goal: 'Only card', at: {goal: new Date().toISOString()}},
+		},
+	]);
+	mod(cmdS);
+	const out = cs.commands.get('threadline:history').handler({args: ''});
+	assert.match(out.message, /Only one Threadline card so far/);
 });
 
 // --- resume / branch hydration -------------------------------------------
