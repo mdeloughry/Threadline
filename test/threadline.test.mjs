@@ -48,13 +48,14 @@ function check(name, fn) {
 const {cmd, captured} = makeCmd();
 mod(cmd);
 
-check('registers tool, 4 commands, 2 renderers, hook, session listener', () => {
+check('registers tool, 5 commands, 2 renderers, hook, session listener', () => {
 	assert.ok(captured.tools.has('threadline_update'));
 	for (const name of [
 		'threadline:where',
 		'threadline:park',
 		'threadline:parked',
 		'threadline:unpark',
+		'threadline:pop',
 	])
 		assert.ok(captured.commands.has(name), `missing /${name}`);
 	assert.ok(captured.renderers.has('threadline/card'));
@@ -82,7 +83,7 @@ check('tool readOnly, all four fields in schema', () => {
 		assert.ok(tool.schema.input_schema.properties[f], `missing ${f}`);
 });
 
-await check('full update renders card with no empty fields', async () => {
+await check('full update stamps timestamps on every touched field', async () => {
 	const res = await tool.run({
 		input: {
 			goal: 'Ship the login fix',
@@ -92,36 +93,66 @@ await check('full update renders card with no empty fields', async () => {
 	});
 	assert.equal(res.ok, true);
 	const shown = captured.shown.at(-1);
-	assert.equal(shown.type, 'threadline/card');
+	const ts = shown.data.at;
+	assert.ok(ts.goal);
+	assert.ok(ts.justDone);
+	assert.ok(ts.next);
+	assert.equal(ts.needsUser, undefined);
 	const text = strip(renderCard(shown.data).join('\n'));
 	assert.match(text, /Goal/);
 	assert.match(text, /Ship the login fix/);
-	assert.match(text, /Just did/);
-	assert.match(text, /Next/);
+	assert.match(text, /\d+m ago|\d+s ago|just now/, 'must show relative time');
 	assert.ok(!text.includes('Needs you'), 'empty field must not render');
 });
 
-await check('partial update merges with previous card', async () => {
+await check('partial update only stamps changed fields and merges timestamps', async () => {
+	const prevTs = captured.shown.at(-1).data.at.goal;
 	const res = await tool.run({input: {needs_user: 'Confirm the redirect URL'}});
 	assert.equal(res.ok, true);
 	const shown = captured.shown.at(-1);
 	assert.equal(shown.data.goal, 'Ship the login fix');
-	assert.equal(shown.data.needsUser, 'Confirm the redirect URL');
+	assert.equal(shown.data.at.goal, prevTs, 'unchanged field keeps old timestamp');
+	assert.ok(shown.data.at.needsUser, 'changed field gets new timestamp');
+	assert.notEqual(
+		shown.data.at.needsUser,
+		prevTs,
+		'new timestamp differs from old',
+	);
 	const text = strip(renderCard(shown.data).join('\n'));
 	assert.match(text, /Needs you/);
 });
 
-await check('empty string clears a field; empty update errors', async () => {
+await check('empty string clears field and its timestamp; empty update errors', async () => {
 	const cleared = await tool.run({input: {needs_user: ''}});
 	assert.equal(cleared.ok, true);
 	const shown = captured.shown.at(-1);
 	assert.equal(shown.data.needsUser, undefined);
+	assert.equal(shown.data.at.needsUser, undefined);
 	const text = strip(renderCard(shown.data).join('\n'));
 	assert.ok(!text.includes('Needs you'));
 	const empty = await tool.run({input: {}});
 	assert.equal(empty.ok, false);
 	const wipe = await tool.run({input: {goal: '', just_done: '', next: ''}});
 	assert.equal(wipe.ok, false, 'wiping every field must be rejected');
+});
+
+check('stale fields show an asterisk after 10 minutes', () => {
+	const old = new Date(Date.now() - 20 * 60 * 1000).toISOString();
+	const staleCard = {
+		goal: 'Stale goal',
+		at: {goal: old},
+	};
+	const text = strip(renderCard(staleCard).join('\n'));
+	assert.match(text, /\*/, 'stale field must show asterisk');
+});
+
+check('fresh fields do not show an asterisk', () => {
+	const freshCard = {
+		goal: 'Fresh goal',
+		at: {goal: new Date().toISOString()},
+	};
+	const text = strip(renderCard(freshCard).join('\n'));
+	assert.ok(!text.includes('*'), 'fresh field must not have asterisk');
 });
 
 check('every update persisted as a session custom entry', () => {
@@ -137,6 +168,7 @@ const cmdWhere = captured.commands.get('threadline:where');
 const cmdPark = captured.commands.get('threadline:park');
 const cmdParked = captured.commands.get('threadline:parked');
 const cmdUnpark = captured.commands.get('threadline:unpark');
+const cmdPop = captured.commands.get('threadline:pop');
 
 check('/where re-renders the latest card', () => {
 	const before = captured.shown.length;
@@ -218,17 +250,82 @@ check('/unpark all clears the list', () => {
 	assert.deepEqual(snaps.at(-1).data.items, []);
 });
 
+// --- pop command ----------------------------------------------------------
+check('/threadline:pop with no arg pops the latest and sets Next', () => {
+	cmdPark.handler({args: 'clean up old branches'});
+	cmdPark.handler({args: 'review the new API docs'});
+	const cardsBefore = captured.session
+		.getCustomEntries({customType: 'threadline/card'})
+		.length;
+
+	const out = cmdPop.handler({args: ''});
+	assert.match(out.message, /Popped: review the new API docs/);
+	assert.match(out.message, /1 still parked/);
+
+	const cards = captured.session.getCustomEntries({
+		customType: 'threadline/card',
+	});
+	assert.equal(cards.length, cardsBefore + 1);
+	assert.equal(cards.at(-1).data.next, 'review the new API docs');
+	assert.ok(cards.at(-1).data.at.next, 'Next must have a timestamp');
+
+	const parkedSnaps = captured.session.getCustomEntries({
+		customType: 'threadline/parked',
+	});
+	assert.deepEqual(
+		parkedSnaps.at(-1).data.items.map(i => i.text),
+		['clean up old branches'],
+	);
+
+	assert.ok(
+		captured.shown.some(e => e.type === 'threadline/card'),
+		'card must be shown after pop',
+	);
+});
+
+check('/threadline:pop with a number pops that exact tangent', () => {
+	const out = cmdPop.handler({args: '1'});
+	assert.match(out.message, /Popped: clean up old branches/);
+	assert.ok(!out.message.includes('still parked'));
+	const cards = captured.session.getCustomEntries({
+		customType: 'threadline/card',
+	});
+	assert.equal(cards.at(-1).data.next, 'clean up old branches');
+});
+
+check('/threadline:pop validates its input', () => {
+	assert.match(
+		cmdPop.handler({args: '5'}).message,
+		/Nothing parked/,
+	);
+
+	cmdPark.handler({args: 'the one remaining thing'});
+	assert.match(cmdPop.handler({args: '9'}).message, /No parked tangent #9/);
+	assert.match(cmdPop.handler({args: 'abc'}).message, /No parked tangent #abc/);
+});
+
+check('/threadline:pop clears parked and shows active card', () => {
+	const out = cmdPop.handler({args: '1'});
+	assert.match(out.message, /nothing left parked/);
+	assert.match(cmdParked.handler({args: ''}).message, /Nothing parked/);
+	const cards = captured.session.getCustomEntries({
+		customType: 'threadline/card',
+	});
+	assert.equal(cards.at(-1).data.next, 'the one remaining thing');
+});
+
 // --- resume / branch hydration -------------------------------------------
 const seed = captured.session.entries;
 const {cmd: cmd2, captured: captured2} = makeCmd(seed);
 mod(cmd2);
 
-check('fresh load hydrates card + parked from session entries', () => {
+check('fresh load hydrates card + at + parked from session entries', () => {
 	const out = captured2.commands.get('threadline:where').handler({args: ''});
 	assert.equal(out, undefined);
 	const shownCard = captured2.shown.at(-1);
 	assert.equal(shownCard.type, 'threadline/card');
 	assert.equal(shownCard.data.goal, 'Ship the login fix');
+	assert.ok(shownCard.data.at.goal, 'goal timestamp must survive hydration');
 	assert.equal(shownCard.data.needsUser, undefined);
 });
 
@@ -292,6 +389,12 @@ const sample = renderCard({
 	justDone: 'Reproduced the redirect loop',
 	next: 'Add a regression test',
 	needsUser: 'Confirm the redirect URL',
+	at: {
+		goal: new Date(Date.now() - 25 * 60 * 1000).toISOString(),
+		justDone: new Date(Date.now() - 5 * 60 * 1000).toISOString(),
+		next: new Date(Date.now() - 30 * 1000).toISOString(),
+		needsUser: new Date(Date.now() - 2 * 60 * 1000).toISOString(),
+	},
 });
 console.log('\n--- sample card (ansi stripped) ---');
 console.log(strip(sample.join('\n')));

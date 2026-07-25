@@ -23,11 +23,28 @@ interface CardData {
 	justDone?: string;
 	next?: string;
 	needsUser?: string;
+	at?: {
+		goal?: string;
+		justDone?: string;
+		next?: string;
+		needsUser?: string;
+	};
 }
 
 interface ParkedItem {
 	text: string;
 	at: string;
+}
+
+function relativeTime(iso: string): string {
+	const ms = Date.now() - new Date(iso).getTime();
+	const s = Math.floor(ms / 1000);
+	if (s < 60) return 'just now';
+	const m = Math.floor(s / 60);
+	if (m < 60) return `${m}m ago`;
+	const h = Math.floor(m / 60);
+	if (h < 24) return `${h}h ago`;
+	return `${Math.floor(h / 24)}d ago`;
 }
 
 const CARD_FIELDS = [
@@ -55,10 +72,11 @@ function header(title: string): string {
 	return `  ${BOLD}${CYAN}── ${title} ${rule}${RESET}`;
 }
 
-// Short lines, one idea per line, bold labels, generous blank lines — and a
-// field is only ever rendered when it has content.
+// Short lines, one idea per line, bold labels, generous blank lines. Each
+// field shows how long ago it was set (dim, right-padded). A field stale
+// for over 10 minutes gets an asterisk so you can spot where you're stuck.
 function renderCard(data: unknown): readonly string[] {
-	const {note, ...card} = (data ?? {}) as CardData & {note?: string};
+	const {note, at, ...card} = (data ?? {}) as CardData & {note?: string};
 	const lines: string[] = ['', header('THREADLINE'), ''];
 	const pickup = clean(note);
 	if (pickup) lines.push(`    ${DIM}${pickup}${RESET}`, '');
@@ -66,7 +84,20 @@ function renderCard(data: unknown): readonly string[] {
 		const value = clean(card[key]);
 		if (!value) continue;
 		const accent = key === 'needsUser' ? YELLOW : DIM;
-		lines.push(`    ${BOLD}${accent}${label}${RESET}`, `    ${value}`, '');
+		const ts = at?.[key];
+		let age = '';
+		let stale = '';
+		if (ts) {
+			const ago = relativeTime(ts);
+			age = `  ${DIM}${ago}${RESET}`;
+			const ms = Date.now() - new Date(ts).getTime();
+			if (ms > 10 * 60 * 1000) stale = ' *';
+		}
+		lines.push(
+			`    ${BOLD}${accent}${label}${stale}${age}${RESET}`,
+			`    ${value}`,
+			'',
+		);
 	}
 	return lines;
 }
@@ -189,15 +220,24 @@ export default function (cmd: ModApi): void {
 		readOnly: true,
 		run: async ({input}) => {
 			hydrate();
-			const merged: CardData = {...latestCard};
+			const merged: CardData = {
+				...latestCard,
+				at: {...latestCard?.at},
+			};
+			const now = new Date().toISOString();
 			let touched = false;
 			for (const [inputKey, field] of INPUT_TO_FIELD) {
 				const raw = input[inputKey];
 				if (typeof raw !== 'string') continue;
 				touched = true;
 				const value = clean(raw);
-				if (value) merged[field] = value;
-				else delete merged[field];
+				if (value) {
+					merged[field] = value;
+					merged.at![field] = now;
+				} else {
+					delete merged[field];
+					if (merged.at) delete merged.at[field];
+				}
 			}
 			if (!touched) {
 				return {
@@ -317,6 +357,62 @@ export default function (cmd: ModApi): void {
 				data: {items: parked},
 			});
 			return {message: `Unparked (${parked.length} left): ${removed.text}`};
+		},
+	});
+
+	cmd.addCommand({
+		name: 'threadline:pop',
+		description:
+			'Pop the latest parked tangent (or pick one by number) onto your Next',
+		argumentHint: '[n]',
+		handler: ({args}) => {
+			hydrate();
+			if (parked.length === 0) {
+				return {
+					message:
+						'Nothing parked. Use /threadline:park <text> to set a tangent aside.',
+				};
+			}
+			const arg = args.trim();
+			let index: number;
+			if (!arg) {
+				index = parked.length - 1;
+			} else {
+				const n = Number.parseInt(arg, 10);
+				if (
+					!Number.isInteger(n) ||
+					String(n) !== arg ||
+					n < 1 ||
+					n > parked.length
+				) {
+					return {
+						message: `No parked tangent #${arg}. You have ${parked.length} parked (see /threadline:parked).`,
+					};
+				}
+				index = n - 1;
+			}
+			const popped = parked[index];
+			const nextText = popped.text;
+			parked = parked.filter((_, idx) => idx !== index);
+			cmd.session?.appendCustomEntry({
+				customType: PARKED_TYPE,
+				data: {items: parked},
+			});
+
+			const now = new Date().toISOString();
+			latestCard = {
+				...latestCard,
+				next: nextText,
+				at: {...latestCard?.at, next: now},
+			};
+			cmd.session?.appendCustomEntry({
+				customType: CARD_TYPE,
+				data: latestCard,
+			});
+			cmd.showEntry(CARD_TYPE, latestCard);
+			return {
+				message: `Popped: ${nextText}${parked.length ? `. ${parked.length} still parked.` : ' — nothing left parked.'}`,
+			};
 		},
 	});
 }
